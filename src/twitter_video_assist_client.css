@@ -47,6 +47,27 @@
 	float: right;
 }
 
+/* Used where the page has no header to hold the spinner (2026 X UI). */
+.tva-react-spinner-floating {
+	float: none;
+	position: fixed;
+	top: 12px;
+	right: 12px;
+	z-index: 2147483647;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px 6px 8px;
+	border-radius: 9999px;
+	background: rgba(15, 20, 25, 0.92);
+	color: #fff;
+	font: 14px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.tva-react-spinner-floating .tva_spinner {
+	position: relative;
+	float: none;
+}
+
 .tva_ext_text_box {
 	display: table;
 	height: 24px;

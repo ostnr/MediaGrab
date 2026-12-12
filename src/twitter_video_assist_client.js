@@ -3,7 +3,25 @@ const progressPopup = '<div class="stream-item tva_ext_container tva_hide" aria-
 const downloadIcon = '<g xmlns="http://www.w3.org/2000/svg"><path d="M 21 15 L 20.98 18.51 C 20.98 19.89 19.86 21 18.48 21 L 5.5 21 C 4.11 21 3 19.88 3 18.5 L 3 15 L 5 15 L 5 18.5 C 5 18.78 5.22 19 5.5 19 L 18.48 19 C 18.76 19 18.98 18.78 18.98 18.5 L 19 15 L 21 15 Z M 12 16 L 17.7 10.3 L 16.29 8.88 L 13 12.18 L 13 2.59 L 11 2.59 L 11 12.18 L 7.7 8.88 L 6.29 10.3 L 12 16 Z" style=""/></g>'
 const reactProgressPopup = '<div class="tva-react-spinner-wrapper"><div class="tva_spinner tva_spinner_old"></div><span class="css-901oao css-16my406 r-1qd0xha r-ad9z0x r-bcqeeo r-qvutc0">GIFing...</span></div>'
 
-const modalCalss = 'div[aria-modal="true"]'
+// classic UI: aria-modal; 2026 UI: the media viewer is a plain role="dialog"
+const modalCalss = 'div[aria-modal="true"], div[role="dialog"]'
+
+// X ships two frontends at the moment. The classic one marks its action buttons with
+// data-testid, the 2026 rewrite with data-engagement-action.
+const classicActionSelector = 'button[data-testid="reply"], button[data-testid="retweet"], button[data-testid="unretweet"], button[data-testid="like"], button[data-testid="unlike"], button[data-testid="bookmark"]'
+const rewriteActionSelector = '[data-engagement-action]'
+
+// Server-rendered posts get their button once React has taken them over (see
+// answersReactProbe). X needs a few seconds after the page load for that; a post that is
+// still untouched after HYDRATION_GRACE_MS gets the button anyway. Without inject.js
+// nobody can answer the question, so only wait PROBE_LOAD_GRACE_MS for it to show up.
+const HYDRATION_GRACE_MS = 15000
+const HYDRATION_POLL_MS = 200
+const PROBE_LOAD_GRACE_MS = 1500
+const scriptStartedAt = Date.now()
+const waitingForReact = new Map()
+let waitingForReactTimer = null
+let reactProbeListening = false
 
 const targetNode = document.body
 const config = { childList: true, subtree: true }
@@ -12,7 +30,12 @@ const callback = function (mutationsList, observer) {
     for (const mutation of mutationsList) {
         if (mutation.type === 'childList') {
             mutation.addedNodes.forEach(node => {
-                injectAdditionalDownloadButtons(node)
+                // one bad node must not swallow the rest of the batch
+                try {
+                    injectAdditionalDownloadButtons(node)
+                } catch (error) {
+                    console.warn('[MediaGrab] button injection failed', error)
+                }
             })
         }
     }
@@ -65,11 +88,22 @@ function initialize() {
 }
 
 function injectAdditionalDownloadButtons(insertedElement) {
+    // text and comment nodes (the 2026 UI streams plenty of <!--$--> markers)
+    if (insertedElement.nodeType !== Node.ELEMENT_NODE) {
+        return
+    }
+
     const tweets = $(insertedElement).find('article')
 
     if (tweets.length) {
         tweets.each((index, element) => {
             analysisDom(element)
+        })
+
+        // A media viewer that arrives in one piece has its own action bar next to
+        // the posts of its sidebar.
+        $(insertedElement).find(modalCalss).addBack(modalCalss).each((index, element) => {
+            injectModalDownloadButtonIfMedia(element)
         })
     } else {
         analysisDom(insertedElement)
@@ -78,6 +112,24 @@ function injectAdditionalDownloadButtons(insertedElement) {
     $(insertedElement).find('.AdaptiveMedia-video').each(function () {
         injectDownloadButton(this)
     })
+}
+
+// Posts that were already in the document when this script started. The classic UI
+// renders everything later (the observer catches that); the 2026 UI delivers the
+// first posts as server-rendered HTML.
+function injectInitialDownloadButtons() {
+    $('article').each((index, element) => {
+        analysisDom(element)
+    })
+    $(modalCalss).each((index, element) => {
+        injectModalDownloadButtonIfMedia(element)
+    })
+}
+
+function injectModalDownloadButtonIfMedia(modalElement) {
+    if (hasMedia(modalElement)) {
+        injectReactModalDownloadButton($(modalElement))
+    }
 }
 
 function hasMedia(element) {
@@ -98,19 +150,72 @@ function analysisDom(content) {
 }
 
 // The action bar is the role="group" that holds the reply/retweet/like buttons.
-// Picking it by testid is far more robust than relying on "the last group", which
-// breaks on quoted tweets, cards and other nested groups.
-function findActionBar(scope) {
-    const groups = $(scope).find('div[role="group"]')
-    const actionTestids = 'button[data-testid="reply"], button[data-testid="retweet"], button[data-testid="unretweet"], button[data-testid="like"], button[data-testid="unlike"], button[data-testid="bookmark"]'
+// Picking it by its action buttons is far more robust than relying on "the last
+// group", which breaks on quoted tweets, cards and other nested groups (the 2026 UI
+// also wraps every video in a role="group").
+// A media viewer holds its own bar plus the bars of the posts in its sidebar;
+// `preferOutsideArticles` asks for the viewer's own one.
+function findActionBar(scope, preferOutsideArticles) {
+    const actionSelector = `${classicActionSelector}, ${rewriteActionSelector}`
+    const bars = $(scope).find('div[role="group"]').toArray()
+        .filter(groupElement => $(groupElement).find(actionSelector).length)
 
-    for (const groupElement of groups.toArray()) {
-        const group = $(groupElement)
-        if (group.find(actionTestids).length) {
-            return group
+    if (preferOutsideArticles) {
+        const ownBar = bars.find(groupElement => !groupElement.closest('article'))
+        if (ownBar) {
+            return $(ownBar)
         }
     }
-    return $()
+
+    return bars.length ? $(bars[0]) : $()
+}
+
+// Server-rendered posts (2026 UI) are plain HTML until React hydrates them. An extra
+// node inside them before that point is a hydration mismatch: React drops the server
+// markup and renders the whole section again. So wait until React owns the bar.
+// Its markers live in the page's JS world, which a content script cannot see, so
+// inject.js answers this event through preventDefault(): for an element when React
+// owns it, for the document as soon as inject.js is loaded. Client-rendered bars (the
+// whole classic UI, and the 2026 UI after the first load) are owned from the start.
+function answersReactProbe(target) {
+    return !target.dispatchEvent(new CustomEvent('mediagrab:probe', { cancelable: true }))
+}
+
+function isReactProbeListening() {
+    if (!reactProbeListening) {
+        reactProbeListening = answersReactProbe(document)
+    }
+    return reactProbeListening
+}
+
+function mayInjectInto(barElement, waitingSince) {
+    if (answersReactProbe(barElement)) {
+        return true
+    }
+
+    const now = Date.now()
+    if (!isReactProbeListening()) {
+        // inject.js is not there (yet): do not hold every button back for an answer
+        // that is not going to come
+        return now - scriptStartedAt > PROBE_LOAD_GRACE_MS
+    }
+    return now - waitingSince > HYDRATION_GRACE_MS
+}
+
+function retryWaitingInjections() {
+    waitingForReactTimer = null
+
+    for (const [scopeElement, job] of [...waitingForReact]) {
+        if (!scopeElement.isConnected) {
+            waitingForReact.delete(scopeElement)
+            continue
+        }
+        injectActionBarDownloadButton($(scopeElement), job.tweetSelector, job.markerClass, job.preferOutsideArticles)
+    }
+
+    if (waitingForReact.size && waitingForReactTimer === null) {
+        waitingForReactTimer = setTimeout(retryWaitingInjections, HYDRATION_POLL_MS)
+    }
 }
 
 // Prefer a non-disabled action item as the clone source. When comments are
@@ -179,9 +284,73 @@ function buildDownloadButton(templateItem, tweetSelector) {
     return download
 }
 
-function injectActionBarDownloadButton(scope, tweetSelector, markerClass) {
-    const group = findActionBar(scope)
+// 2026 UI. The Share item is the only icon-only button in the bar, so it is the
+// closest match for ours; cloning it keeps X's sizing and hover styling.
+// Returns { download, anchor } — the button and the element it goes in front of.
+function buildRewriteDownloadButton(group, tweetSelector) {
+    const actions = group.find(rewriteActionSelector)
+    const shareItem = actions.filter('[data-engagement-action="share"]').last()
+    const anchor = shareItem.length ? shareItem : actions.last()
+    const templateButton = anchor.is('button') ? anchor : anchor.find('button').first()
+    if (!templateButton.length) {
+        return null
+    }
+
+    const download = templateButton.clone()
+    // cut every tie to X's own share menu, tooltip and pressed/disabled states
+    const inheritedAttributes = [
+        'id', 'data-engagement-action', 'data-slot', 'data-base-ui-tooltip-trigger',
+        'data-popup-open', 'data-pressed', 'aria-haspopup', 'aria-expanded',
+        'aria-controls', 'aria-describedby', 'aria-pressed', 'aria-disabled', 'disabled',
+    ]
+    inheritedAttributes.forEach(name => download.removeAttr(name))
+    download.attr({ type: 'button', 'data-testid': 'download', 'aria-label': 'Media Download' })
+    download.addClass('tva-download-icon')
+
+    const svg = download.find('svg').first()
+    // counters, in case the template was not the Share button
+    svg.nextAll().remove()
+    svg.attr({ viewBox: '0 0 24 24', fill: 'currentColor' }).html(downloadIcon)
+
+    // pass the selector as jQuery event data (read back as event.data)
+    download.click(tweetSelector, downloadMediaObject)
+
+    return { download, anchor }
+}
+
+function injectActionBarDownloadButton(scope, tweetSelector, markerClass, preferOutsideArticles) {
+    const scopeElement = $(scope).get(0)
+    if (!scopeElement) {
+        return
+    }
+
+    const group = findActionBar(scope, preferOutsideArticles)
     if (!group.length || group.find('.tva-download-icon').length) {
+        waitingForReact.delete(scopeElement)
+        return
+    }
+
+    const waiting = waitingForReact.get(scopeElement)
+    if (!mayInjectInto(group.get(0), waiting ? waiting.since : Date.now())) {
+        if (!waiting) {
+            waitingForReact.set(scopeElement, { tweetSelector, markerClass, preferOutsideArticles, since: Date.now() })
+        }
+        if (waitingForReactTimer === null) {
+            waitingForReactTimer = setTimeout(retryWaitingInjections, HYDRATION_POLL_MS)
+        }
+        return
+    }
+    waitingForReact.delete(scopeElement)
+
+    if (group.find(rewriteActionSelector).length) {
+        const built = buildRewriteDownloadButton(group, tweetSelector)
+        if (!built) {
+            return
+        }
+        if (markerClass) {
+            built.download.addClass(markerClass)
+        }
+        built.anchor.before(built.download)
         return
     }
 
@@ -217,7 +386,7 @@ function injectActionBarDownloadButton(scope, tweetSelector, markerClass) {
 }
 
 function injectReactModalDownloadButton(modal) {
-    injectActionBarDownloadButton(modal, modalCalss, 'tva-modal-download-icon')
+    injectActionBarDownloadButton(modal, modalCalss, 'tva-modal-download-icon', true)
 }
 
 function removeStatIcon(content) {
@@ -276,6 +445,10 @@ async function downloadMediaObject(event) {
     const sessionData = JSON.parse(sessionStorage.getItem('MediaGrab') || '[]');
 
     const mainTweetId = extractMainTweetId(tweet);
+    if (!mainTweetId) {
+        console.warn('[MediaGrab] could not tell which post this button belongs to')
+        return
+    }
 
     // When a post quotes another post that also has media, the quoted media is
     // tagged with `referencedBy === mainTweetId`.
@@ -307,7 +480,8 @@ async function downloadMediaObject(event) {
 function extractMainTweetId(articleElem) {
     var domElem = articleElem instanceof jQuery ? articleElem.get(0) : articleElem;
     if (!domElem) return null;
-  
+
+    // classic UI: the post's permalink wraps its <time>
     var links = domElem.querySelectorAll('a[href*="/status/"]');
     for (const link of links) {
       if (link.querySelector('time')) {
@@ -315,9 +489,55 @@ function extractMainTweetId(articleElem) {
         if (match) return match[1];
       }
     }
-    return null;
-  }
-  
+
+    return extractRewriteTweetId(domElem);
+}
+
+// 2026 UI: no <time> element any more. `scope` is the post's <article> or, for the
+// media viewer's own action bar, the dialog.
+function extractRewriteTweetId(scope) {
+    const idOf = (path) => {
+        const match = (path || '').match(/\/status\/(\d+)/)
+        return match ? match[1] : null
+    }
+    const article = scope.matches('article') ? scope : null
+
+    // Posts in a timeline or reply thread sit in a wrapper that carries the permalink.
+    if (article) {
+        const wrapper = article.closest('[data-href*="/status/"]')
+        if (wrapper) {
+            return idOf(wrapper.getAttribute('data-href'))
+        }
+    }
+
+    // Skip links that belong to another post: a quoted post is a nested <article>,
+    // and for the viewer's bar every <article> is a post of the sidebar.
+    const ownLinks = Array.from(scope.querySelectorAll('a[href*="/status/"]'))
+        .filter(link => article ? link.closest('article') === article : !link.closest('article'))
+
+    // the post's "Views" link
+    const analytics = ownLinks.find(link => /\/status\/\d+\/analytics\/?$/.test(link.pathname))
+    if (analytics) {
+        return idOf(analytics.pathname)
+    }
+
+    // The timestamp. A video embedded from another post links to that post from
+    // inside the media's role="group", so leave those out.
+    const permalink = ownLinks.find(link => /^\/[^/]+\/status\/\d+\/?$/.test(link.pathname)
+        && !link.closest('[role="group"]')
+        && link.getAttribute('aria-hidden') !== 'true')
+    if (permalink) {
+        return idOf(permalink.pathname)
+    }
+
+    // Focal post and media viewer: the address bar names the post. Only trusted in
+    // the 2026 UI, where every other post has been matched by its wrapper above.
+    if (scope.querySelector(rewriteActionSelector)) {
+        return idOf(location.pathname)
+    }
+    return null
+}
+
 function handleBackgroundMessage(request) {
     if (request.type === 'CONVERT_GIF') {
         convertGifFromBuffer(request)
@@ -471,7 +691,13 @@ function toggleReactProgressPopup(request) {
             }
         } else {
             if (!spinner.length) {
-                $('.css-1dbjc4n.r-16y2uox.r-1wbh5a2.r-1pi2tsx.r-1777fci h2:first-child ').append($(reactProgressPopup))
+                const header = $('.css-1dbjc4n.r-16y2uox.r-1wbh5a2.r-1pi2tsx.r-1777fci h2:first-child ')
+                if (header.length) {
+                    header.append($(reactProgressPopup))
+                } else {
+                    // 2026 UI (or a changed header): show it as a floating badge
+                    $('body').append($(reactProgressPopup).addClass('tva-react-spinner-floating'))
+                }
             }
         }
     } else {
@@ -510,6 +736,8 @@ function isVideoDownloadButton(target) {
     return $(target).find('button.tva_js_download')[0]
 }
 
-window.addEventListener('pageshow', function (event) {
-    sessionStorage.removeItem('MediaGrab');
-});
+// The media list in sessionStorage is reset by content.js at document_start. It used
+// to be cleared here on `pageshow`, which is too late for server-rendered pages: their
+// media is collected while the HTML is still loading.
+
+injectInitialDownloadButtons()

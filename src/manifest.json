@@ -43,6 +43,7 @@
         "*://*.x.com/*"
       ],
       "js": [
+        "twitter_video_downloader.js",
         "content.js"
       ],
       "run_at": "document_start"
