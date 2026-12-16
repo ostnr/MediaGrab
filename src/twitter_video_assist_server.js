@@ -4,14 +4,8 @@
 // source bytes and hands them to the content script, which encodes the GIF
 // and sends the result back for download.
 
-let activeGifConversions = 0
-
-const X_TAB_URLS = [
-    '*://*.twitter.com/*',
-    '*://twitter.com/*',
-    '*://*.x.com/*',
-    '*://x.com/*',
-]
+// running GIF conversions per tab id
+const activeGifConversions = new Map()
 
 browser.runtime.onMessage.addListener(processRequest)
 
@@ -31,13 +25,13 @@ function processRequest(request, sender) {
 
         case 'GIF_CONVERTED':
             saveConvertedGif(request)
-            finishGifConversion()
+            finishGifConversion(sender.tab?.id)
             break
 
         case 'GIF_CONVERT_FAILED':
             console.warn('[MediaGrab] GIF conversion failed:', request.error)
             saveSourceMp4AfterFailure(request)
-            finishGifConversion()
+            finishGifConversion(sender.tab?.id)
             break
     }
 }
@@ -61,19 +55,20 @@ function processGifVideo({ url, readableFilename }, sender) {
             return
         }
 
-        beginGifConversion()
+        beginGifConversion(tabId)
 
         try {
             const response = await fetch(url)
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`)
             }
-            const buffer = await response.arrayBuffer()
+            // Chrome passes messages as JSON, an ArrayBuffer would arrive empty
+            const videoData = bytesToBase64(new Uint8Array(await response.arrayBuffer()))
             const filename = url.substring(url.lastIndexOf('/') + 1).split('.')[0]
 
             await browser.tabs.sendMessage(tabId, {
                 type: 'CONVERT_GIF',
-                buffer,
+                videoData,
                 filename,
                 readableFilename,
                 url,
@@ -81,9 +76,19 @@ function processGifVideo({ url, readableFilename }, sender) {
         } catch (error) {
             console.warn('[MediaGrab] GIF convert setup failed:', error)
             saveSourceMp4AfterFailure({ url, readableFilename })
-            finishGifConversion()
+            finishGifConversion(tabId)
         }
     })
+}
+
+function bytesToBase64(bytes) {
+    // in chunks: every byte becomes a function argument, and their number is limited
+    const CHUNK_SIZE = 0x8000
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE))
+    }
+    return btoa(binary)
 }
 
 // With the MP4 option off the GIF is the only output, so a failed conversion would
@@ -101,9 +106,7 @@ function saveConvertedGif({ data, filename, readableFilename }) {
         spcificPathName: false,
         readableName: false,
     }).then((items) => {
-        const u8Array = new Uint8Array(atob(data).split('').map((c) => c.charCodeAt(0)))
-        const blob = new Blob([u8Array], { type: 'image/gif' })
-        const objectUrl = URL.createObjectURL(blob)
+        const gifUrl = createGifUrl(data)
 
         let downloadFilename = filename
         if (items.readableName) {
@@ -111,39 +114,46 @@ function saveConvertedGif({ data, filename, readableFilename }) {
         }
 
         browser.downloads.download({
-            url: objectUrl,
+            url: gifUrl,
             saveAs: items.spcificPathName,
             filename: downloadFilename + '.gif',
         }).finally(() => {
-            // Revoke after the browser has had a chance to start the download.
-            setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+            if (gifUrl.startsWith('blob:')) {
+                // Revoke after the browser has had a chance to start the download.
+                setTimeout(() => URL.revokeObjectURL(gifUrl), 60_000)
+            }
         })
     })
 }
 
-function beginGifConversion() {
-    activeGifConversions += 1
-    sendSpinnerStateMessage(false)
-}
-
-function finishGifConversion() {
-    activeGifConversions = Math.max(0, activeGifConversions - 1)
-    if (activeGifConversions === 0) {
-        sendSpinnerStateMessage(true)
+// Chrome's service worker has no URL.createObjectURL but may download data: URLs.
+// Firefox refuses those, and its event page has object URLs.
+function createGifUrl(base64) {
+    if (typeof URL.createObjectURL !== 'function') {
+        return 'data:image/gif;base64,' + base64
     }
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+    return URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }))
 }
 
-function sendSpinnerStateMessage(hide) {
-    browser.tabs.query({
-        currentWindow: true,
-        url: X_TAB_URLS,
-    }).then((tabs) => {
-        for (const tab of tabs) {
-            browser.tabs.sendMessage(tab.id, {
-                hideSpinner: hide,
-            }).catch(() => {
-                // Tab may not have the content script (e.g. chrome:// pages filtered out already).
-            })
-        }
+function beginGifConversion(tabId) {
+    activeGifConversions.set(tabId, (activeGifConversions.get(tabId) || 0) + 1)
+    sendSpinnerStateMessage(tabId, false)
+}
+
+function finishGifConversion(tabId) {
+    const remaining = (activeGifConversions.get(tabId) || 0) - 1
+    if (remaining > 0) {
+        activeGifConversions.set(tabId, remaining)
+        return
+    }
+    activeGifConversions.delete(tabId)
+    sendSpinnerStateMessage(tabId, true)
+}
+
+// Addresses the tab by id, which needs no `tabs` permission.
+function sendSpinnerStateMessage(tabId, hide) {
+    browser.tabs.sendMessage(tabId, { hideSpinner: hide }).catch(() => {
+        // The tab may have been closed or navigated away.
     })
 }

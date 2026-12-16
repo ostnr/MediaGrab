@@ -17,8 +17,7 @@
   },
   "permissions": [
     "storage",
-    "downloads",
-    "tabs"
+    "downloads"
   ],
   "host_permissions": [
     "*://x.com/*",

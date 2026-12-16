@@ -746,7 +746,7 @@ function extractRewriteTweetId(scope) {
 
 function handleBackgroundMessage(request) {
     if (request.type === 'CONVERT_GIF') {
-        convertGifFromBuffer(request)
+        convertGif(request)
         return
     }
 
@@ -762,13 +762,14 @@ function handleBackgroundMessage(request) {
     }
 }
 
-// Service workers cannot use <video>/<canvas>, so the SW fetches the MP4 bytes and
-// the content script encodes them to an animated GIF here.
-async function convertGifFromBuffer({ buffer, filename, readableFilename, url }) {
+// Service workers cannot use <video>/<canvas>, so the SW fetches the MP4 bytes (sent
+// here as base64) and the content script encodes them to an animated GIF.
+async function convertGif({ videoData, filename, readableFilename, url }) {
     const job = { filename, readableFilename, url, failed: false }
     let blobUrl
     try {
-        const blob = new Blob([buffer], { type: 'video/mp4' })
+        const bytes = Uint8Array.from(atob(videoData), (c) => c.charCodeAt(0))
+        const blob = new Blob([bytes], { type: 'video/mp4' })
         blobUrl = URL.createObjectURL(blob)
         const worker = await createGifWorker(job, blobUrl)
         const canvas = document.createElement('canvas')
