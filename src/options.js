@@ -8,6 +8,7 @@ function restoreOptions() {
 		isVideoSaveAsTS: true,
 		hideViewCount: false,
 		downloadQuotedMedia: false,
+		downloadInShareMenu: false,
 	}).then(onGot, onError)
 }
 
@@ -18,6 +19,7 @@ function onGot(items) {
 	document.getElementById('gifasmp4').checked = items.isSaveMP4
 	document.getElementById('view_count').checked = items.hideViewCount
 	document.getElementById('quoted_media').checked = items.downloadQuotedMedia
+	document.getElementById('share_menu').checked = items.downloadInShareMenu
 }
 
 function onError(error) {
@@ -39,6 +41,7 @@ function saveOptions() {
 	var saveMP4 = document.getElementById('gifasmp4').checked
 	var hideViewCount = document.getElementById('view_count').checked
 	var downloadQuotedMedia = document.getElementById('quoted_media').checked
+	var downloadInShareMenu = document.getElementById('share_menu').checked
 
 	browser.storage.sync.set({
 		spcificPathName: specific,
@@ -47,6 +50,7 @@ function saveOptions() {
 		isSaveMP4: saveMP4,
 		hideViewCount: hideViewCount,
 		downloadQuotedMedia: downloadQuotedMedia,
+		downloadInShareMenu: downloadInShareMenu,
 	}).then(setItem, onError)
 }
 
@@ -56,4 +60,5 @@ document.getElementById('gifasgif').addEventListener("change", saveOptions)
 document.getElementById('gifasmp4').addEventListener("change", saveOptions)
 document.getElementById('view_count').addEventListener("change", saveOptions)
 document.getElementById('quoted_media').addEventListener("change", saveOptions)
+document.getElementById('share_menu').addEventListener("change", saveOptions)
 document.addEventListener('DOMContentLoaded', restoreOptions)

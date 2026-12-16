@@ -11,6 +11,15 @@ const modalCalss = 'div[aria-modal="true"], div[role="dialog"]'
 const classicActionSelector = 'button[data-testid="reply"], button[data-testid="retweet"], button[data-testid="unretweet"], button[data-testid="like"], button[data-testid="unlike"], button[data-testid="bookmark"]'
 const rewriteActionSelector = '[data-engagement-action]'
 
+// 2026 UI: the Share button opens a menu that X renders into a portal at the end of
+// <body>. Where the author allows it, X puts its own "Download video" entry in there,
+// recognisable by its icon (the label is translated).
+const shareMenuSelector = '[role="menu"]'
+const shareMenuEntrySelector = '[role="menuitem"]'
+const nativeDownloadIconSelector = 'svg[data-icon="icon-incoming-fill"]'
+const hiddenEntryAttribute = 'data-mediagrab-hidden'
+const placementAttribute = 'data-mediagrab-button'
+
 // Server-rendered posts get their button once React has taken them over (see
 // answersReactProbe). X needs a few seconds after the page load for that; a post that is
 // still untouched after HYDRATION_GRACE_MS gets the button anyway. Without inject.js
@@ -74,10 +83,32 @@ const GIF_WORKER_SOURCES = [
 ]
 
 let hideViewCount = false
+// Option "Download from the share menu": the download sits in X's share menu instead
+// of the action bar (2026 UI only, the classic UI keeps its button).
+let downloadInShareMenu = false
 browser.runtime.onMessage.addListener(handleBackgroundMessage)
-browser.storage.sync.get({ hideViewCount: true }).then((items) => {
+browser.storage.sync.get({ hideViewCount: true, downloadInShareMenu: false }).then((items) => {
     hideViewCount = items.hideViewCount
+    downloadInShareMenu = items.downloadInShareMenu
+    applyDownloadPlacement()
 })
+browser.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync' && changes.downloadInShareMenu) {
+        downloadInShareMenu = Boolean(changes.downloadInShareMenu.newValue)
+        applyDownloadPlacement()
+    }
+})
+
+// The buttons in the action bar are always injected and only hidden by CSS through
+// this attribute, so switching the option needs no reload and no second injection
+// path. An attribute rather than a class: React rewrites `class` as a whole.
+function applyDownloadPlacement() {
+    if (downloadInShareMenu) {
+        document.documentElement.setAttribute(placementAttribute, 'menu')
+    } else {
+        document.documentElement.removeAttribute(placementAttribute)
+    }
+}
 
 function initialize() {
     $(".tweet").each(function () {
@@ -92,6 +123,14 @@ function injectAdditionalDownloadButtons(insertedElement) {
     if (insertedElement.nodeType !== Node.ELEMENT_NODE) {
         return
     }
+
+    // a share menu that just opened, or entries X adds to an open one
+    const menus = new Set(insertedElement.querySelectorAll(shareMenuSelector))
+    const surroundingMenu = insertedElement.closest(shareMenuSelector)
+    if (surroundingMenu) {
+        menus.add(surroundingMenu)
+    }
+    menus.forEach(handleShareMenu)
 
     const tweets = $(insertedElement).find('article')
 
@@ -305,7 +344,8 @@ function buildRewriteDownloadButton(group, tweetSelector) {
     ]
     inheritedAttributes.forEach(name => download.removeAttr(name))
     download.attr({ type: 'button', 'data-testid': 'download', 'aria-label': 'Media Download' })
-    download.addClass('tva-download-icon')
+    // tva-rewrite-download: hidden while the download lives in the share menu
+    download.addClass('tva-download-icon tva-rewrite-download')
 
     const svg = download.find('svg').first()
     // counters, in case the template was not the Share button
@@ -389,6 +429,163 @@ function injectReactModalDownloadButton(modal) {
     injectActionBarDownloadButton(modal, modalCalss, 'tva-modal-download-icon', true)
 }
 
+// 2026 UI. Keeps the share menu of a post down to one download entry: X's own
+// "Download video" goes, and with the option "Download from the share menu" ours
+// takes its place (on every post with media, not only where the author allows it).
+// Menus are rendered on the client when they open, so there is no hydration to wait
+// for. The classic UI does not link its menus to the button that opened them and is
+// left alone.
+function handleShareMenu(menuElement) {
+    const post = findShareMenuPost(menuElement)
+    if (!post) {
+        return
+    }
+
+    const postId = extractMainTweetId(post)
+    if (!postId) {
+        return
+    }
+
+    // Without media of our own to offer, X's entry is the only download there is.
+    const { ownMedia, quotedMedia } = findCollectedMedia(postId)
+    if (!ownMedia.length && !quotedMedia.length) {
+        return
+    }
+
+    // X's entry only goes once ours is in place: in the menu or in the action bar.
+    const nativeSlots = findNativeDownloadSlots(menuElement)
+    const hasOurDownload = downloadInShareMenu
+        ? injectShareMenuDownloadEntry(menuElement, post, nativeSlots[0])
+        : hasActionBarDownloadButton(post)
+    if (hasOurDownload) {
+        // hidden through an attribute and not removed: the entries belong to React
+        nativeSlots.forEach(slot => slot.setAttribute(hiddenEntryAttribute, ''))
+    }
+}
+
+function hasActionBarDownloadButton(post) {
+    return findActionBar(post, !post.matches('article')).find('.tva-download-icon').length > 0
+}
+
+// The menu names the button that opened it. Returns that button's post: the <article>
+// or, for the media viewer's own action bar, the dialog.
+function findShareMenuPost(menuElement) {
+    const trigger = document.getElementById(menuElement.getAttribute('aria-labelledby') || '')
+    if (!trigger || !trigger.matches('[data-engagement-action="share"]')) {
+        return null
+    }
+    return trigger.closest('article') || trigger.closest(modalCalss)
+}
+
+// X wraps every entry in an element of its own; that wrapper is what gets hidden or
+// cloned. Falls back to the entry itself if the wrappers ever go away.
+function shareMenuEntrySlot(entry, menuElement) {
+    const parent = entry.parentElement
+    const isWrapper = parent && parent !== menuElement && menuElement.contains(parent)
+        && parent.children.length === 1
+    return isWrapper ? parent : entry
+}
+
+function findNativeDownloadSlots(menuElement) {
+    const slots = []
+    menuElement.querySelectorAll(nativeDownloadIconSelector).forEach(icon => {
+        const entry = icon.closest(shareMenuEntrySelector)
+        if (entry && !entry.closest('.tva-menu-download')) {
+            slots.push(shareMenuEntrySlot(entry, menuElement))
+        }
+    })
+    return slots
+}
+
+// Our entry is a clone of one of X's, so it inherits the markup and classes. It goes
+// where X's download entry is (or would be: at the end). Returns whether the menu has
+// our entry.
+function injectShareMenuDownloadEntry(menuElement, post, nativeSlot) {
+    if (menuElement.querySelector('.tva-menu-download')) {
+        return true
+    }
+
+    const entries = Array.from(menuElement.querySelectorAll(shareMenuEntrySelector))
+    // a plain action as the template: no submenu, not disabled
+    const template = entries.filter(entry => !entry.hasAttribute('aria-haspopup')
+        && !entry.hasAttribute('data-disabled')
+        && entry.getAttribute('aria-disabled') !== 'true').pop()
+    if (!template) {
+        return false
+    }
+
+    const slot = shareMenuEntrySlot(template, menuElement).cloneNode(true)
+    const entry = slot.matches(shareMenuEntrySelector) ? slot : slot.querySelector(shareMenuEntrySelector)
+    slot.classList.add('tva-menu-download')
+    // the template may be X's download entry, hidden when the menu was handled before
+    slot.removeAttribute(hiddenEntryAttribute)
+    // cut every tie to X's own entry and its highlight state
+    const inheritedAttributes = ['id', 'data-highlighted', 'aria-describedby', 'aria-controls']
+    inheritedAttributes.forEach(name => entry.removeAttribute(name))
+    entry.setAttribute('data-testid', 'download')
+
+    setShareMenuEntryLabel(entry, 'Download media')
+
+    // same icon as the button in the action bar; data-icon would mark it as X's entry
+    $(entry).find('svg').first().removeAttr('data-icon').attr('viewBox', '0 0 24 24').html(downloadIcon)
+
+    // X only paints the hover background on the entry its menu marks as highlighted
+    entry.addEventListener('mouseenter', () => entry.setAttribute('data-highlighted', ''))
+    entry.addEventListener('mouseleave', () => entry.removeAttribute('data-highlighted'))
+
+    const download = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        downloadPostMedia(post)
+        closeShareMenu(menuElement)
+    }
+    entry.addEventListener('click', download)
+    entry.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            download(event)
+        }
+    })
+
+    const lastSlot = shareMenuEntrySlot(entries[entries.length - 1], menuElement)
+    const anchor = nativeSlot || lastSlot
+    anchor.after(slot)
+    return true
+}
+
+// Replaces the label and drops any further text (a hint, a shortcut).
+function setShareMenuEntryLabel(entry, label) {
+    const walker = document.createTreeWalker(entry, NodeFilter.SHOW_TEXT)
+    const textNodes = []
+    while (walker.nextNode()) {
+        textNodes.push(walker.currentNode)
+    }
+
+    let labelled = false
+    textNodes.forEach(node => {
+        if (!node.nodeValue.trim()) {
+            return
+        }
+        if (labelled) {
+            node.remove()
+            return
+        }
+        node.nodeValue = label
+        labelled = true
+    })
+
+    if (!labelled) {
+        entry.append(label)
+    }
+}
+
+// The menu closes on Escape like for a key press of the user. A click on our entry
+// does not close it by itself: the entry is not one of the menu's own.
+function closeShareMenu(menuElement) {
+    menuElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true,
+    }))
+}
+
 function removeStatIcon(content) {
     const tweet = $(content).closest('article')
     const iconsGroups = tweet.find('div[role="group"]')
@@ -440,22 +637,31 @@ async function downloadMediaObject(event) {
 
     const tweetSelector = event.data
 
-    const tweet = $(event.currentTarget).closest(tweetSelector)
+    await downloadPostMedia($(event.currentTarget).closest(tweetSelector))
+}
 
-    const sessionData = JSON.parse(sessionStorage.getItem('MediaGrab') || '[]');
+// The media collected for a post. When a post quotes another post that also has
+// media, the quoted media is tagged with `referencedBy === postId`.
+function findCollectedMedia(postId) {
+    const sessionData = JSON.parse(sessionStorage.getItem('MediaGrab') || '[]')
 
+    return {
+        ownMedia: sessionData.filter(media => media.tweetId === postId),
+        quotedMedia: sessionData.filter(media => media.referencedBy === postId),
+    }
+}
+
+// `tweet`: the post's <article> or the media viewer's dialog, as element or jQuery.
+async function downloadPostMedia(tweet) {
     const mainTweetId = extractMainTweetId(tweet);
     if (!mainTweetId) {
         console.warn('[MediaGrab] could not tell which post this button belongs to')
         return
     }
 
-    // When a post quotes another post that also has media, the quoted media is
-    // tagged with `referencedBy === mainTweetId`.
-    const { downloadQuotedMedia } = await browser.storage.sync.get({ downloadQuotedMedia: false });
+    const { ownMedia, quotedMedia } = findCollectedMedia(mainTweetId)
 
-    const ownMedia = sessionData.filter(media => media.tweetId === mainTweetId);
-    const quotedMedia = sessionData.filter(media => media.referencedBy === mainTweetId);
+    const { downloadQuotedMedia } = await browser.storage.sync.get({ downloadQuotedMedia: false });
 
     // The "downloadQuotedMedia" option only governs grabbing the quoted media *in
     // addition to* the post's own media. When the post has no media of its own (a

@@ -126,6 +126,17 @@
 	-webkit-animation: spinner .6s linear infinite;
 }
 
+/* Option "Download from the share menu" (2026 X UI): the button in the action bar
+   stays in the page and is only hidden, so the option applies without a reload. */
+html[data-mediagrab-button="menu"] .tva-rewrite-download {
+	display: none !important;
+}
+
+/* X's own "Download video" entry in the share menu, replaced by ours. */
+[data-mediagrab-hidden] {
+	display: none !important;
+}
+
 .tva-download-icon:hover .r-13gxpu9 {
 	color: rgba(29,161,242,1.00);
 }
