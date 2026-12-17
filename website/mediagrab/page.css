@@ -1,0 +1,62 @@
+/* aion44.com/mediagrab: no build step, everything from 'self' (the site's CSP) */
+:root { --indigo: #4f46e5; --soft: #e4e2ff; --gap: clamp(20px, 5vw, 72px); color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+body {
+  min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column;
+  padding: clamp(20px, 4vw, 44px) var(--gap); background: var(--indigo); color: #fff;
+  font: 1.125rem/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+header { display: flex; align-items: center; gap: 12px; font-size: 1.375rem; font-weight: 650; }
+header svg { border-radius: 11px; background: #fff; fill: none; stroke: var(--indigo); stroke-width: 12; stroke-linecap: round; stroke-linejoin: round; }
+
+main {
+  flex: 1; width: 100%; max-width: 1240px; margin: 0 auto; padding: 48px 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: center; gap: var(--gap);
+}
+h1 { font-size: clamp(2.375rem, 5.2vw, 4.25rem); line-height: 1.05; letter-spacing: -.025em; text-wrap: balance; }
+.lead { margin-top: 22px; max-width: 30em; font-size: clamp(1.125rem, 1.6vw, 1.375rem); color: var(--soft); text-wrap: pretty; }
+
+.get { margin-top: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.btn {
+  display: inline-block; padding: 16px 28px; border: 0; border-radius: 14px; background: #fff; color: #3730a3;
+  font-family: inherit; font-size: 1.1875rem; font-weight: 650; line-height: 1.2; text-decoration: none; cursor: pointer;
+}
+.btn:hover { background: var(--soft); }
+.soon { max-width: 23em; }
+.soon strong { display: block; }
+.note, .status { margin-top: 16px; color: var(--soft); }
+.status:empty { display: none; }
+
+/* Which parts show: the browser comes from page.js, without it both stores are offered */
+.send, .note, [data-chrome="soon"] .live, [data-chrome="live"] .soon { display: none; }
+[data-browser="firefox"] .get .chrome,
+[data-browser="chrome"] .btn.firefox,
+[data-browser="mobile"] .get > :not(.send) { display: none; }
+[data-browser="mobile"] .send { display: inline-block; }
+[data-browser="mobile"] .for-mobile, [data-browser="chrome"] .for-chrome,
+[data-chrome="live"][data-browser="firefox"] .for-firefox { display: block; }
+
+ul { margin-top: 36px; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 26px; color: var(--soft); font-size: 1rem; }
+li::before { content: "✓"; margin-right: .5em; color: #fff; font-weight: 700; }
+
+.post { padding: clamp(16px, 2.4vw, 30px); border-radius: 28px; background: #000; box-shadow: 0 30px 70px rgb(30 27 75 / .5); }
+.who { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; line-height: 1.3; }
+.who i { width: 50px; height: 50px; border-radius: 50%; background: linear-gradient(135deg, #fdba74, #c2669b); }
+.who span { display: block; color: #8b9095; }
+.pic { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 18px; }
+.bar { display: flex; align-items: center; justify-content: space-between; height: 56px; margin-top: 18px; padding: 0 6px; color: #8b9095; }
+.bar svg { width: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.hot { display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; background: var(--indigo); color: #fff; box-shadow: 0 0 0 5px #fff, 0 12px 28px rgb(0 0 0 / .6); }
+.bar .hot svg { width: 46px; stroke-width: 2; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 28px; color: var(--soft); font-size: 1rem; }
+footer nav { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); padding: 40px 0 56px; gap: 48px; }
+  .hot { width: 68px; height: 68px; }
+  .bar svg { width: 25px; }
+  .bar .hot svg { width: 38px; }
+}

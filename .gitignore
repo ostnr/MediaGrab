@@ -8,3 +8,5 @@ CLAUDE.md
 # web-ext Build-Artefakte
 web-ext-artifacts/
 *.xpi
+__pycache__/
+website/stats.py
